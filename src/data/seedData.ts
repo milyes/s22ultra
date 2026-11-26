@@ -303,6 +303,13 @@ export const STREAM_CHANNEL_PRESETS: StreamChannelPreset[] = [
     resolution: '1080p HLS Validé',
   },
   {
+    id: 'bin_lancre_html',
+    title: 'BIN_LANCRE.HTML (Console Launcher)',
+    category: 'Console Locale Z-CORE',
+    streamUrl: '/BIN_LANCRE.HTML',
+    resolution: 'Web UI / Gatekeeper 979V11',
+  },
+  {
     id: 'zcore_logic_cover',
     title: 'Z-CORE Logic Cover (979V11)',
     category: 'Tunnel Cloudflare (Ghost)',

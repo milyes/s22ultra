@@ -42,6 +42,11 @@ export const LiveStreamScreen: React.FC = () => {
 
   // Preflight check via backend /api/stream/check
   useEffect(() => {
+    if (currentStreamUrl.startsWith('/')) {
+      setStreamError(null);
+      setIsCheckingStream(false);
+      return;
+    }
     let cancelled = false;
     const checkStream = async () => {
       setIsCheckingStream(true);
