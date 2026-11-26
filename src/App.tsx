@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   Brain,
   Camera,
@@ -30,6 +31,7 @@ import { GoogleDriveSyncScreen } from './screens/GoogleDriveSyncScreen';
 import { ContactsScreen } from './screens/ContactsScreen';
 import { LiveStreamScreen } from './screens/LiveStreamScreen';
 import { TermuxMacroScreen } from './screens/TermuxMacroScreen';
+import { TraceMobileScreen } from './screens/TraceMobileScreen';
 import { AiStudioScreen } from './screens/AiStudioScreen';
 import { LoginScreen } from './screens/LoginScreen';
 import { RealModeSettingsDialog } from './components/RealModeSettingsDialog';
@@ -110,6 +112,12 @@ export const App: React.FC = () => {
       labelFr: 'Termux & IA22',
       labelEn: 'Termux & IA22',
       icon: <Terminal className="w-4 h-4" />,
+    },
+    {
+      id: 'TRACE_MOBILE',
+      labelFr: 'Trace Mobile',
+      labelEn: 'Mobile Trace',
+      icon: <Activity className="w-4 h-4" />,
     },
     {
       id: 'AI_STUDIO',
@@ -375,6 +383,7 @@ export const App: React.FC = () => {
           {selectedTab === 'CONTACTS' && <ContactsScreen />}
           {selectedTab === 'LIVE_STREAM' && <LiveStreamScreen />}
           {selectedTab === 'TERMUX_MACROS' && <TermuxMacroScreen />}
+          {selectedTab === 'TRACE_MOBILE' && <TraceMobileScreen />}
           {selectedTab === 'AI_STUDIO' && <AiStudioScreen />}
           {selectedTab === 'LOGIN' && (
             <LoginScreen onOpenRealMode={() => setShowRealModeModal(true)} />

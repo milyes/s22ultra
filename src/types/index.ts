@@ -6,6 +6,7 @@ export type NavigationTab =
   | 'CONTACTS'
   | 'LIVE_STREAM'
   | 'TERMUX_MACROS'
+  | 'TRACE_MOBILE'
   | 'AI_STUDIO'
   | 'LOGIN';
 
