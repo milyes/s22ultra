@@ -42,13 +42,27 @@ import {
   generateSeededSyncLogs,
 } from '../data/seedData';
 import {
+  AudioInputDeviceInfo,
   LiveRecorderSession,
   blobToBase64,
   deleteAudioBlob,
   getAudioBlob,
+  listAudioInputDevices,
   saveAudioBlob,
   startBrowserAudioRecording,
 } from '../services/audioEngine';
+import {
+  DriveAuthExpiredError,
+  createFallbackAudioBlobForRecording,
+  deleteDriveFileReal,
+  downloadDriveFileReal,
+  getDriveAccessToken,
+  initGoogleDriveAuth,
+  listDriveFilesInFolderReal,
+  signInWithGoogleDrive,
+  signOutGoogleDrive,
+  uploadRecordingToDriveReal,
+} from '../services/googleDriveRealService';
 import { parseGoogleContactsCsv } from '../utils/csvParser';
 
 const STORAGE_PREFIX = 'ash_v1_';
@@ -100,10 +114,20 @@ interface AudioSyncContextValue {
   updateTranscription: (rec: AudioRecording, newText: string) => void;
   shareRecordingFile: (rec: AudioRecording) => Promise<void>;
 
-  // Live Recorder
+  // Live Recorder & Micro Hardware
   recorderState: RecorderState;
   useForegroundServiceRecording: boolean;
   setUseForegroundServiceRecording: (enabled: boolean) => void;
+  availableMics: AudioInputDeviceInfo[];
+  selectedMicDeviceId: string;
+  setSelectedMicDeviceId: (deviceId: string) => void;
+  micGain: number;
+  setMicGain: (gain: number) => void;
+  micEchoCancellation: boolean;
+  setMicEchoCancellation: (enabled: boolean) => void;
+  micNoiseSuppression: boolean;
+  setMicNoiseSuppression: (enabled: boolean) => void;
+  refreshMicDevices: (requestPermission?: boolean) => Promise<void>;
   startRecording: (customName?: string) => Promise<void>;
   togglePauseRecording: () => void;
   stopAndSaveRecording: (customTitle?: string) => Promise<void>;
@@ -134,17 +158,23 @@ interface AudioSyncContextValue {
   driveUploadState: DriveUploadState;
   lastDriveSyncTimestamp: number | null;
   lastDriveSyncSummary: string | null;
-  fetchRemoteDriveFiles: (folderName?: string) => void;
+  isRealDriveMode: boolean;
+  setRealDriveMode: (enabled: boolean) => void;
+  hasRealDriveToken: boolean;
+  isGoogleSigningIn: boolean;
+  signInWithGoogleDriveOAuth: () => Promise<void>;
+  fetchRemoteDriveFiles: (folderName?: string) => Promise<void>;
   uploadAudioFileToGoogleDrive: (recording: AudioRecording, folderName?: string) => Promise<void>;
   triggerManualGoogleDriveSync: (folderName?: string) => Promise<void>;
-  deleteRemoteDriveFile: (file: DriveRemoteFile) => void;
+  deleteRemoteDriveFile: (file: DriveRemoteFile) => Promise<void>;
+  downloadRemoteDriveFile: (file: DriveRemoteFile) => Promise<void>;
 
   // Google Account / Auth
   userGoogleAccountEmail: string;
   googleAccountDisplayName: string;
   isGoogleAccountConnected: boolean;
   updateGoogleAccount: (email: string, displayName: string) => void;
-  disconnectGoogleAccount: () => void;
+  disconnectGoogleAccount: () => Promise<void>;
   connectPrimaryAccount: () => void;
 
   // Real Device Mode
@@ -325,9 +355,41 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
     () => loadFromStorage<boolean>('googleConnected', true)
   );
 
+  const [isRealDriveMode, setRealDriveModeState] = useState<boolean>(() =>
+    loadFromStorage<boolean>('realDriveMode', true)
+  );
+  const setRealDriveMode = useCallback((enabled: boolean) => {
+    setRealDriveModeState(enabled);
+    saveToStorage('realDriveMode', enabled);
+  }, []);
+
+  const [hasRealDriveToken, setHasRealDriveToken] = useState<boolean>(() =>
+    Boolean(getDriveAccessToken())
+  );
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState<boolean>(false);
+
   useEffect(() => saveToStorage('googleEmail', userGoogleAccountEmail), [userGoogleAccountEmail]);
   useEffect(() => saveToStorage('googleDisplayName', googleAccountDisplayName), [googleAccountDisplayName]);
   useEffect(() => saveToStorage('googleConnected', isGoogleAccountConnected), [isGoogleAccountConnected]);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleDriveAuth(
+      (user, _token) => {
+        setHasRealDriveToken(true);
+        setIsGoogleAccountConnected(true);
+        if (user.email) {
+          setUserGoogleAccountEmail(user.email);
+        }
+        if (user.displayName) {
+          setGoogleAccountDisplayName(user.displayName);
+        }
+      },
+      () => {
+        setHasRealDriveToken(false);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
 
   const [capturedPhotos, setCapturedPhotos] = useState<CapturedPhoto[]>(() =>
     loadFromStorage<CapturedPhoto[]>('capturedPhotos', [])
@@ -412,7 +474,44 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const fetchRemoteDriveFiles = useCallback(
-    (folderName = 'Z-CORE Captures') => {
+    async (folderName = 'Z-CORE Captures') => {
+      if (isRealDriveMode) {
+        const token = getDriveAccessToken();
+        if (!token) {
+          setRemoteDriveFiles([]);
+          setIsFetchingDriveFiles(false);
+          return;
+        }
+        setIsFetchingDriveFiles(true);
+        try {
+          const files = await listDriveFilesInFolderReal(token, folderName);
+          setRemoteDriveFiles(files);
+        } catch (err) {
+          if (err instanceof DriveAuthExpiredError) {
+            setHasRealDriveToken(false);
+            setRemoteDriveFiles([]);
+            showToast(
+              appLanguage === 'FRENCH'
+                ? 'Session Google Drive expirée. Veuillez vous reconnecter.'
+                : 'Google Drive session expired. Please sign in again.',
+              'warning'
+            );
+          } else {
+            showToast(
+              err instanceof Error
+                ? err.message
+                : appLanguage === 'FRENCH'
+                ? 'Erreur de lecture Google Drive'
+                : 'Failed to list Google Drive files',
+              'error'
+            );
+          }
+        } finally {
+          setIsFetchingDriveFiles(false);
+        }
+        return;
+      }
+
       setIsFetchingDriveFiles(true);
       setTimeout(() => {
         const synced = recordings.filter(
@@ -432,13 +531,17 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
         setIsFetchingDriveFiles(false);
       }, 320);
     },
-    [recordings]
+    [appLanguage, isRealDriveMode, recordings, showToast]
   );
 
   useEffect(() => {
-    fetchRemoteDriveFiles();
+    if (!isRealDriveMode || hasRealDriveToken) {
+      fetchRemoteDriveFiles();
+    } else {
+      setRemoteDriveFiles([]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isRealDriveMode, hasRealDriveToken]);
 
   const runRcloneSync = useCallback(
     (recording: AudioRecording) => {
@@ -562,6 +665,193 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const uploadAudioFileToGoogleDrive = useCallback(
     async (recording: AudioRecording, folderName = 'Z-CORE Captures') => {
+      if (isRealDriveMode) {
+        const token = getDriveAccessToken();
+        if (!token) {
+          setDriveUploadState({
+            isUploading: false,
+            currentFileName: null,
+            progressPercent: 0,
+            bytesTransferredText: '',
+            statusText:
+              appLanguage === 'FRENCH'
+                ? 'Authentification Google Drive requise'
+                : 'Google Drive authentication required',
+            errorMessage:
+              appLanguage === 'FRENCH'
+                ? 'Cliquez sur « Se connecter avec Google » pour autoriser Google Drive.'
+                : 'Click "Sign in with Google" to authorize Google Drive access.',
+          });
+          showToast(
+            appLanguage === 'FRENCH'
+              ? 'Connectez-vous avec Google OAuth2 avant de téléverser vers Drive.'
+              : 'Sign in with Google OAuth2 before uploading to Drive.',
+            'warning'
+          );
+          return;
+        }
+
+        setDriveUploadState({
+          isUploading: true,
+          currentFileName: recording.fileName,
+          progressPercent: 20,
+          bytesTransferredText: `0.0 MB / ${recording.fileSizeMb} MB`,
+          statusText:
+            appLanguage === 'FRENCH'
+              ? `Préparation du fichier audio (${folderName})...`
+              : `Preparing audio payload (${folderName})...`,
+          errorMessage: null,
+        });
+
+        setRecordings((prev) =>
+          prev.map((r) =>
+            r.id === recording.id
+              ? {
+                  ...r,
+                  syncStatus: 'SYNCING',
+                  cloudPath: `gdrive:/${folderName}/${r.fileName}`,
+                }
+              : r
+          )
+        );
+
+        try {
+          const storedBlob = recording.hasLocalBlob
+            ? await getAudioBlob(recording.id)
+            : null;
+          let uploadBlob: Blob;
+          let uploadMime: string;
+          let uploadFileName: string;
+
+          if (storedBlob && storedBlob.size > 0) {
+            uploadBlob = storedBlob;
+            uploadMime = storedBlob.type || recording.mimeType || 'audio/webm';
+            uploadFileName = recording.fileName;
+          } else {
+            const fallback = createFallbackAudioBlobForRecording(recording);
+            uploadBlob = fallback.blob;
+            uploadMime = fallback.mimeType;
+            uploadFileName = fallback.fileName;
+          }
+
+          const payloadMb = Number((uploadBlob.size / (1024 * 1024)).toFixed(2)) || recording.fileSizeMb;
+
+          setDriveUploadState({
+            isUploading: true,
+            currentFileName: uploadFileName,
+            progressPercent: 60,
+            bytesTransferredText: `${payloadMb} MB`,
+            statusText:
+              appLanguage === 'FRENCH'
+                ? `Envoi multipart vers Google Drive (${folderName})...`
+                : `Multipart upload to Google Drive (${folderName})...`,
+            errorMessage: null,
+          });
+
+          const uploaded = await uploadRecordingToDriveReal(
+            token,
+            folderName,
+            uploadFileName,
+            uploadBlob,
+            uploadMime
+          );
+
+          const finalCloudPath = `gdrive:/${uploaded.folderName}/${uploaded.name}`;
+          setRecordings((prev) =>
+            prev.map((r) =>
+              r.id === recording.id
+                ? {
+                    ...r,
+                    isSynced: true,
+                    syncStatus: 'CLOUD_SYNCED',
+                    cloudPath: finalCloudPath,
+                  }
+                : r
+            )
+          );
+
+          setRemoteDriveFiles((prev) => {
+            const filtered = prev.filter(
+              (f) => f.id !== uploaded.id && f.name !== uploaded.name
+            );
+            return [uploaded, ...filtered];
+          });
+
+          setDriveUploadState({
+            isUploading: false,
+            currentFileName: null,
+            progressPercent: 100,
+            bytesTransferredText: `${uploaded.sizeMb} MB / ${uploaded.sizeMb} MB`,
+            statusText:
+              appLanguage === 'FRENCH'
+                ? 'Téléversement réel terminé avec succès !'
+                : 'Live Drive upload completed successfully!',
+            errorMessage: null,
+          });
+
+          appendSyncLog({
+            recordingId: recording.id,
+            commandExecuted: `drive:upload [LIVE API v3] -> ${finalCloudPath} (${uploaded.id})`,
+            status: 'SUCCESS',
+            progressPercent: 100,
+            bytesTransferred: `${uploaded.sizeMb} MB`,
+            errorMessage: null,
+          });
+
+          setLastDriveSyncTimestamp(Date.now());
+          setLastDriveSyncSummary(`${uploaded.name} (${uploaded.folderName})`);
+          showToast(
+            appLanguage === 'FRENCH'
+              ? `${uploaded.name} téléversé sur votre Google Drive !`
+              : `${uploaded.name} uploaded to your Google Drive!`,
+            'success'
+          );
+        } catch (err) {
+          if (err instanceof DriveAuthExpiredError) {
+            setHasRealDriveToken(false);
+          }
+          const msg =
+            err instanceof Error
+              ? err.message
+              : appLanguage === 'FRENCH'
+              ? 'Échec du téléversement Google Drive'
+              : 'Google Drive upload failed';
+
+          setRecordings((prev) =>
+            prev.map((r) =>
+              r.id === recording.id
+                ? {
+                    ...r,
+                    syncStatus: r.isSynced ? 'CLOUD_SYNCED' : 'SYNC_FAILED',
+                  }
+                : r
+            )
+          );
+
+          setDriveUploadState({
+            isUploading: false,
+            currentFileName: null,
+            progressPercent: 0,
+            bytesTransferredText: '',
+            statusText:
+              appLanguage === 'FRENCH' ? 'Échec du téléversement' : 'Upload failed',
+            errorMessage: msg,
+          });
+
+          appendSyncLog({
+            recordingId: recording.id,
+            commandExecuted: `drive:upload [FAILED] -> ${recording.fileName}`,
+            status: 'FAILED',
+            progressPercent: 0,
+            bytesTransferred: '0 B',
+            errorMessage: msg,
+          });
+
+          showToast(msg, 'error');
+        }
+        return;
+      }
+
       if (!isGoogleAccountConnected) {
         setDriveUploadState({
           isUploading: false,
@@ -660,7 +950,7 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
 
       appendSyncLog({
         recordingId: recording.id,
-        commandExecuted: `drive:upload [SUCCESS] -> ${finalCloudPath}`,
+        commandExecuted: `drive:upload [PREVIEW] -> ${finalCloudPath}`,
         status: 'SUCCESS',
         progressPercent: 100,
         bytesTransferred: `${recording.fileSizeMb} MB`,
@@ -671,21 +961,31 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
       setLastDriveSyncSummary(`${recording.fileName} (${folderName})`);
       showToast(
         appLanguage === 'FRENCH'
-          ? `${recording.fileName} téléversé sur Google Drive`
-          : `${recording.fileName} uploaded to Google Drive`,
+          ? `${recording.fileName} téléversé (aperçu local)`
+          : `${recording.fileName} uploaded (local preview)`,
         'success'
       );
     },
-    [appLanguage, appendSyncLog, isGoogleAccountConnected, showToast]
+    [appLanguage, appendSyncLog, isGoogleAccountConnected, isRealDriveMode, showToast]
   );
 
   const triggerManualGoogleDriveSync = useCallback(
     async (folderName = 'Z-CORE Captures') => {
+      if (isRealDriveMode && !getDriveAccessToken()) {
+        showToast(
+          appLanguage === 'FRENCH'
+            ? 'Connectez-vous avec Google pour synchroniser vers Drive.'
+            : 'Sign in with Google to sync with Drive.',
+          'warning'
+        );
+        return;
+      }
+
       const pending = recordings.filter(
         (r) => !r.isSynced && r.syncStatus !== 'CLOUD_SYNCED'
       );
       if (pending.length === 0) {
-        fetchRemoteDriveFiles(folderName);
+        await fetchRemoteDriveFiles(folderName);
         setLastDriveSyncTimestamp(Date.now());
         setLastDriveSyncSummary(
           appLanguage === 'FRENCH'
@@ -707,6 +1007,7 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
     [
       appLanguage,
       fetchRemoteDriveFiles,
+      isRealDriveMode,
       recordings,
       showToast,
       uploadAudioFileToGoogleDrive,
@@ -714,11 +1015,40 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const deleteRemoteDriveFile = useCallback(
-    (file: DriveRemoteFile) => {
+    async (file: DriveRemoteFile) => {
+      if (isRealDriveMode) {
+        const token = getDriveAccessToken();
+        if (!token) {
+          showToast(
+            appLanguage === 'FRENCH'
+              ? 'Session Google Drive requise pour supprimer ce fichier.'
+              : 'Google Drive sign-in required to delete this file.',
+            'warning'
+          );
+          return;
+        }
+        try {
+          await deleteDriveFileReal(token, file.id);
+        } catch (err) {
+          if (err instanceof DriveAuthExpiredError) {
+            setHasRealDriveToken(false);
+          }
+          showToast(
+            err instanceof Error
+              ? err.message
+              : appLanguage === 'FRENCH'
+              ? 'Erreur lors de la suppression sur Drive'
+              : 'Error deleting file from Drive',
+            'error'
+          );
+          return;
+        }
+      }
+
       setRemoteDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
       appendSyncLog({
         recordingId: null,
-        commandExecuted: `drive:delete -> ${file.name} (${file.id})`,
+        commandExecuted: `drive:delete ${isRealDriveMode ? '[LIVE API v3]' : '[PREVIEW]'} -> ${file.name} (${file.id})`,
         status: 'CLEARED',
         progressPercent: 100,
         bytesTransferred: '0 B',
@@ -731,12 +1061,90 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
         'info'
       );
     },
-    [appLanguage, appendSyncLog, showToast]
+    [appLanguage, appendSyncLog, isRealDriveMode, showToast]
   );
 
-  // Live Recorder State & VAD
+  const downloadRemoteDriveFile = useCallback(
+    async (file: DriveRemoteFile) => {
+      if (isRealDriveMode) {
+        const token = getDriveAccessToken();
+        if (!token) {
+          showToast(
+            appLanguage === 'FRENCH'
+              ? 'Connectez-vous avec Google pour télécharger ce fichier.'
+              : 'Sign in with Google to download this file.',
+            'warning'
+          );
+          return;
+        }
+        try {
+          await downloadDriveFileReal(token, file.id, file.name);
+          showToast(
+            appLanguage === 'FRENCH'
+              ? `Téléchargement Drive lancé : ${file.name}`
+              : `Drive download started: ${file.name}`,
+            'success'
+          );
+        } catch (err) {
+          if (err instanceof DriveAuthExpiredError) {
+            setHasRealDriveToken(false);
+          }
+          showToast(
+            err instanceof Error ? err.message : 'Drive download failed',
+            'error'
+          );
+        }
+        return;
+      }
+
+      const matching = recordings.find((r) => r.fileName === file.name);
+      const blob =
+        matching?.hasLocalBlob ? await getAudioBlob(matching.id) : null;
+      const downloadBlob =
+        blob ||
+        createFallbackAudioBlobForRecording(
+          matching || {
+            id: Date.now(),
+            title: file.name,
+            fileName: file.name,
+            durationSeconds: 1,
+            fileSizeMb: file.sizeMb,
+            localPath: '',
+            cloudPath: '',
+            isSynced: true,
+            syncStatus: 'CLOUD_SYNCED',
+            sourceStream: 'Drive',
+            timestamp: Date.now(),
+            transcription: null,
+            aiSummary: null,
+            waveformData: '',
+          }
+        ).blob;
+      const url = URL.createObjectURL(downloadBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = file.name;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(
+        appLanguage === 'FRENCH'
+          ? `Téléchargement local : ${file.name}`
+          : `Local download: ${file.name}`,
+        'success'
+      );
+    },
+    [appLanguage, isRealDriveMode, recordings, showToast]
+  );
+
+  // Live Recorder State, Micro Hardware & VAD
   const [useForegroundServiceRecording, setUseForegroundServiceRecording] =
     useState(true);
+  const [availableMics, setAvailableMics] = useState<AudioInputDeviceInfo[]>([]);
+  const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>('default');
+  const [micGain, setMicGainState] = useState<number>(1.0);
+  const [micEchoCancellation, setMicEchoCancellation] = useState<boolean>(true);
+  const [micNoiseSuppression, setMicNoiseSuppression] = useState<boolean>(true);
+
   const [recorderState, setRecorderState] = useState<RecorderState>({
     isRecording: false,
     isPaused: false,
@@ -754,6 +1162,21 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
   const amplitudePollRef = useRef<number | null>(null);
   const recorderStateRef = useRef(recorderState);
   recorderStateRef.current = recorderState;
+
+  const refreshMicDevices = useCallback(async (requestPermission = false) => {
+    const list = await listAudioInputDevices(requestPermission);
+    setAvailableMics(list);
+  }, []);
+
+  useEffect(() => {
+    refreshMicDevices(false);
+  }, [refreshMicDevices]);
+
+  const setMicGain = useCallback((gain: number) => {
+    const clamped = Math.min(2.5, Math.max(0.5, gain));
+    setMicGainState(clamped);
+    recorderSessionRef.current?.setGain(clamped);
+  }, []);
 
   const stopRecorderTimers = useCallback(() => {
     if (recorderTickRef.current) {
@@ -777,8 +1200,14 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
           .replace(/[:.]/g, '-')
           .slice(0, 16)}`;
 
-      const session = await startBrowserAudioRecording();
+      const session = await startBrowserAudioRecording({
+        deviceId: selectedMicDeviceId,
+        gain: micGain,
+        echoCancellation: micEchoCancellation,
+        noiseSuppression: micNoiseSuppression,
+      });
       recorderSessionRef.current = session;
+      refreshMicDevices(false);
 
       setRecorderState((prev) => ({
         ...prev,
@@ -857,7 +1286,15 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
         }));
       }, 1000);
     },
-    [appLanguage, showToast]
+    [
+      appLanguage,
+      micEchoCancellation,
+      micGain,
+      micNoiseSuppression,
+      refreshMicDevices,
+      selectedMicDeviceId,
+      showToast,
+    ]
   );
 
   const togglePauseRecording = useCallback(() => {
@@ -1241,23 +1678,83 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
       setIsGoogleAccountConnected(true);
       showToast(
         appLanguage === 'FRENCH'
-          ? `Connecté en tant que ${email}`
-          : `Signed in as ${email}`,
+          ? `Profil local mis à jour : ${email}`
+          : `Local profile updated: ${email}`,
         'success'
       );
     },
     [appLanguage, showToast]
   );
 
-  const disconnectGoogleAccount = useCallback(() => {
+  const signInWithGoogleDriveOAuth = useCallback(async () => {
+    setIsGoogleSigningIn(true);
+    try {
+      const { user, accessToken } = await signInWithGoogleDrive();
+      const email = user.email || DEFAULT_GOOGLE_EMAIL;
+      const displayName =
+        user.displayName || email.split('@')[0] || DEFAULT_GOOGLE_DISPLAY_NAME;
+      setUserGoogleAccountEmail(email);
+      setGoogleAccountDisplayName(displayName);
+      setIsGoogleAccountConnected(true);
+      setHasRealDriveToken(Boolean(accessToken));
+
+      appendSyncLog({
+        recordingId: null,
+        commandExecuted: `drive:oauth2 [AUTHENTICATED] -> ${email}`,
+        status: 'SUCCESS',
+        progressPercent: 100,
+        bytesTransferred: 'OAuth2 Token',
+        errorMessage: null,
+      });
+
+      showToast(
+        appLanguage === 'FRENCH'
+          ? `Google Drive connecté en mode réel (${email})`
+          : `Google Drive connected in real mode (${email})`,
+        'success'
+      );
+
+      setIsFetchingDriveFiles(true);
+      try {
+        const files = await listDriveFilesInFolderReal(
+          accessToken,
+          'Z-CORE Captures'
+        );
+        setRemoteDriveFiles(files);
+      } finally {
+        setIsFetchingDriveFiles(false);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : appLanguage === 'FRENCH'
+          ? 'Connexion Google OAuth2 annulée ou refusée.'
+          : 'Google OAuth2 sign-in cancelled or denied.';
+      showToast(msg, 'error');
+    } finally {
+      setIsGoogleSigningIn(false);
+    }
+  }, [appLanguage, appendSyncLog, showToast]);
+
+  const disconnectGoogleAccount = useCallback(async () => {
+    try {
+      await signOutGoogleDrive();
+    } catch {
+      // ignore signOut errors
+    }
+    setHasRealDriveToken(false);
     setIsGoogleAccountConnected(false);
+    if (isRealDriveMode) {
+      setRemoteDriveFiles([]);
+    }
     showToast(
       appLanguage === 'FRENCH'
-        ? 'Compte Google Drive déconnecté.'
-        : 'Google Drive account disconnected.',
+        ? 'Session Google Drive déconnectée.'
+        : 'Google Drive session disconnected.',
       'info'
     );
-  }, [appLanguage, showToast]);
+  }, [appLanguage, isRealDriveMode, showToast]);
 
   const connectPrimaryAccount = useCallback(() => {
     updateGoogleAccount(DEFAULT_GOOGLE_EMAIL, DEFAULT_GOOGLE_DISPLAY_NAME);
@@ -1828,6 +2325,16 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
       recorderState,
       useForegroundServiceRecording,
       setUseForegroundServiceRecording,
+      availableMics,
+      selectedMicDeviceId,
+      setSelectedMicDeviceId,
+      micGain,
+      setMicGain,
+      micEchoCancellation,
+      setMicEchoCancellation,
+      micNoiseSuppression,
+      setMicNoiseSuppression,
+      refreshMicDevices,
       startRecording,
       togglePauseRecording,
       stopAndSaveRecording,
@@ -1854,10 +2361,16 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
       driveUploadState,
       lastDriveSyncTimestamp,
       lastDriveSyncSummary,
+      isRealDriveMode,
+      setRealDriveMode,
+      hasRealDriveToken,
+      isGoogleSigningIn,
+      signInWithGoogleDriveOAuth,
       fetchRemoteDriveFiles,
       uploadAudioFileToGoogleDrive,
       triggerManualGoogleDriveSync,
       deleteRemoteDriveFile,
+      downloadRemoteDriveFile,
       userGoogleAccountEmail,
       googleAccountDisplayName,
       isGoogleAccountConnected,
@@ -1928,6 +2441,13 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
       shareRecordingFile,
       recorderState,
       useForegroundServiceRecording,
+      availableMics,
+      selectedMicDeviceId,
+      micGain,
+      setMicGain,
+      micEchoCancellation,
+      micNoiseSuppression,
+      refreshMicDevices,
       startRecording,
       togglePauseRecording,
       stopAndSaveRecording,
@@ -1954,10 +2474,16 @@ export const AudioSyncProvider: React.FC<{ children: React.ReactNode }> = ({
       driveUploadState,
       lastDriveSyncTimestamp,
       lastDriveSyncSummary,
+      isRealDriveMode,
+      setRealDriveMode,
+      hasRealDriveToken,
+      isGoogleSigningIn,
+      signInWithGoogleDriveOAuth,
       fetchRemoteDriveFiles,
       uploadAudioFileToGoogleDrive,
       triggerManualGoogleDriveSync,
       deleteRemoteDriveFile,
+      downloadRemoteDriveFile,
       userGoogleAccountEmail,
       googleAccountDisplayName,
       isGoogleAccountConnected,

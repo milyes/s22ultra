@@ -3,12 +3,13 @@ import {
   CheckCircle2,
   Cpu,
   Globe,
-  LogIn,
+  KeyRound,
   LogOut,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import { useAudioSync } from '../context/AudioSyncContext';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { NetsecureProLicenseCard } from '../components/NetsecureProLicenseCard';
 import { DEFAULT_GOOGLE_DISPLAY_NAME, DEFAULT_GOOGLE_EMAIL } from '../data/seedData';
 import { tr } from '../utils/i18n';
@@ -24,9 +25,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenRealMode }) => {
     userGoogleAccountEmail,
     googleAccountDisplayName,
     isGoogleAccountConnected,
+    isRealDriveMode,
+    setRealDriveMode,
+    hasRealDriveToken,
+    isGoogleSigningIn,
+    signInWithGoogleDriveOAuth,
     updateGoogleAccount,
     disconnectGoogleAccount,
-    connectPrimaryAccount,
     realDeviceParameters,
   } = useAudioSync();
 
@@ -48,62 +53,105 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenRealMode }) => {
           <div className="flex items-center gap-3.5">
             <div
               className={`w-12 h-12 rounded-2xl flex items-center justify-center border ${
-                isGoogleAccountConnected
+                hasRealDriveToken
                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                  : isGoogleAccountConnected
+                  ? 'bg-blue-500/15 border-blue-500/30 text-blue-500'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-500'
               }`}
             >
               <UserCheck className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-                {isGoogleAccountConnected
-                  ? googleAccountDisplayName
-                  : tr(appLanguage, 'Compte Google Non Connecté', 'Google Account Disconnected')}
-              </h1>
-              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                {isGoogleAccountConnected
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+                  {isGoogleAccountConnected || hasRealDriveToken
+                    ? googleAccountDisplayName
+                    : tr(appLanguage, 'Compte Google Non Connecté', 'Google Account Disconnected')}
+                </h1>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                    hasRealDriveToken
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  <KeyRound className="w-3 h-3" />
+                  {hasRealDriveToken
+                    ? tr(appLanguage, 'Jeton Drive ACTIF', 'Drive Token ACTIVE')
+                    : tr(appLanguage, 'Jeton NON CONNECTÉ', 'Token NOT CONNECTED')}
+                </span>
+              </div>
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                {isGoogleAccountConnected || hasRealDriveToken
                   ? userGoogleAccountEmail
-                  : tr(appLanguage, 'Connectez-vous pour synchroniser Drive', 'Sign in to sync Drive')}
+                  : tr(appLanguage, 'Connectez-vous via Google OAuth2 pour synchroniser Drive', 'Sign in with Google OAuth2 to sync Drive')}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {isGoogleAccountConnected ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {!hasRealDriveToken && (
+              <GoogleSignInButton
+                onClick={signInWithGoogleDriveOAuth}
+                isLoading={isGoogleSigningIn}
+                appLanguage={appLanguage}
+              />
+            )}
+            {(isGoogleAccountConnected || hasRealDriveToken) && (
               <button
                 type="button"
-                onClick={disconnectGoogleAccount}
+                onClick={() => disconnectGoogleAccount()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-500/20"
               >
                 <LogOut className="w-4 h-4" />
                 {tr(appLanguage, 'Déconnexion', 'Sign Out')}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={connectPrimaryAccount}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
-              >
-                <LogIn className="w-4 h-4" />
-                {tr(
-                  appLanguage,
-                  `Connexion Rapide (${DEFAULT_GOOGLE_EMAIL})`,
-                  `Quick Sign-In (${DEFAULT_GOOGLE_EMAIL})`
-                )}
-              </button>
             )}
           </div>
         </div>
 
-        {/* Manual Account Form */}
+        {/* Real Google Drive Mode Toggle Strip */}
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs">
+            <div className="font-bold text-slate-900 dark:text-slate-100">
+              {tr(appLanguage, 'Mode Réel Google Drive API v3', 'Google Drive Real Mode (API v3)')}
+            </div>
+            <div className="text-slate-500 dark:text-slate-400">
+              {isRealDriveMode
+                ? tr(
+                    appLanguage,
+                    'Actif — utilise un vrai jeton Google OAuth2 en mémoire pour l’API Drive.',
+                    'Active — uses a real in-memory Google OAuth2 token for Drive API calls.'
+                  )
+                : tr(
+                    appLanguage,
+                    'Désactivé — mode aperçu local uniquement.',
+                    'Disabled — local preview mode only.'
+                  )}
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isRealDriveMode}
+              onChange={(e) => setRealDriveMode(e.target.checked)}
+              className="rounded border-slate-400 text-blue-600 focus:ring-blue-500"
+            />
+            {isRealDriveMode
+              ? tr(appLanguage, 'Mode Réel Activé', 'Real Mode On')
+              : tr(appLanguage, 'Aperçu Local', 'Local Preview')}
+          </label>
+        </div>
+
+        {/* Manual Local Profile Form */}
         <form
           onSubmit={handleManualConnect}
           className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800"
         >
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              {tr(appLanguage, 'Email Google', 'Google Email')}
+              {tr(appLanguage, 'Email Profil Local', 'Local Profile Email')}
             </label>
             <input
               type="email"
@@ -131,7 +179,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenRealMode }) => {
               type="submit"
               className="w-full px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
             >
-              {tr(appLanguage, 'Mettre à jour Session', 'Update Session')}
+              {tr(appLanguage, 'Mettre à jour Profil', 'Update Profile')}
             </button>
           </div>
         </form>

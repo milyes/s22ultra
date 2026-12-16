@@ -39,6 +39,7 @@ import { DeviceConfigurationDataDialog } from './components/DeviceConfigurationD
 import { PlayStoreListingDialog } from './components/PlayStoreListingDialog';
 import { CameraCaptureDialog } from './components/CameraCaptureDialog';
 import { ThemePickerDialog } from './components/ThemePickerDialog';
+import { MouseAutoScrollController } from './components/MouseAutoScrollController';
 
 interface NavItem {
   id: NavigationTab;
@@ -295,6 +296,8 @@ export const App: React.FC = () => {
 
           {/* Quick Top Action Buttons */}
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
+            <MouseAutoScrollController />
+
             <button
               type="button"
               onClick={() =>
@@ -396,9 +399,9 @@ export const App: React.FC = () => {
         {(
           [
             { id: 'RECORDER_VAULT', icon: <Radio className="w-4 h-4" />, label: 'Audio' },
+            { id: 'VOICE_RECORDER', icon: <Mic className="w-4 h-4" />, label: 'Micro' },
             { id: 'CLOUD_SYNC', icon: <CloudUpload className="w-4 h-4" />, label: 'Sync' },
-            { id: 'CONTACTS', icon: <Users className="w-4 h-4" />, label: 'Contacts' },
-            { id: 'TERMUX_MACROS', icon: <Terminal className="w-4 h-4" />, label: 'Termux' },
+            { id: 'TRACE_MOBILE', icon: <Activity className="w-4 h-4" />, label: 'Trace' },
             { id: 'AI_STUDIO', icon: <Brain className="w-4 h-4" />, label: 'IA' },
           ] as Array<{ id: NavigationTab; icon: React.ReactNode; label: string }>
         ).map((item) => {

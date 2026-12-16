@@ -12,6 +12,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { useAudioSync } from '../context/AudioSyncContext';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { SyncProgressDashboard } from '../components/SyncProgressDashboard';
 import { NetsecureProLicenseCard } from '../components/NetsecureProLicenseCard';
 import { formatTimeMMSS, tr } from '../utils/i18n';
@@ -41,6 +42,10 @@ export const CloudSyncScreen: React.FC<CloudSyncScreenProps> = ({
     triggerBackgroundSyncNow,
     remoteDriveFiles,
     fetchRemoteDriveFiles,
+    isRealDriveMode,
+    hasRealDriveToken,
+    isGoogleSigningIn,
+    signInWithGoogleDriveOAuth,
     userGoogleAccountEmail,
     isGoogleAccountConnected,
     realDeviceParameters,
@@ -151,29 +156,52 @@ export const CloudSyncScreen: React.FC<CloudSyncScreenProps> = ({
 
       {/* Google Account & Drive File Manager Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between gap-3">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
               {tr(appLanguage, 'Compte Google Drive', 'Google Drive Account')}
             </div>
             <div className="text-sm font-bold text-slate-900 dark:text-white mt-1">
-              {isGoogleAccountConnected
+              {isRealDriveMode
+                ? hasRealDriveToken
+                  ? userGoogleAccountEmail
+                  : tr(appLanguage, 'Jeton OAuth2 requis', 'OAuth2 Token Required')
+                : isGoogleAccountConnected
                 ? userGoogleAccountEmail
                 : tr(appLanguage, 'Non connecté', 'Not connected')}
             </div>
-            <div className="text-xs text-emerald-600 dark:text-emerald-400 mt-0.5">
-              {isGoogleAccountConnected
-                ? tr(appLanguage, 'Session OAuth2 active', 'Active OAuth2 Session')
+            <div
+              className={`text-xs mt-0.5 ${
+                !isRealDriveMode || hasRealDriveToken
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {isRealDriveMode
+                ? hasRealDriveToken
+                  ? tr(appLanguage, 'API Google Drive v3 LIVE', 'Google Drive API v3 LIVE')
+                  : tr(appLanguage, 'Connexion Google requise', 'Google sign-in required')
+                : isGoogleAccountConnected
+                ? tr(appLanguage, 'Mode Aperçu Local', 'Local Preview Mode')
                 : tr(appLanguage, 'Connexion requise', 'Sign-in required')}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setTab('LOGIN')}
-            className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-          >
-            {tr(appLanguage, 'Gérer Compte', 'Manage Account')}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isRealDriveMode && !hasRealDriveToken && (
+              <GoogleSignInButton
+                onClick={signInWithGoogleDriveOAuth}
+                isLoading={isGoogleSigningIn}
+                appLanguage={appLanguage}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => setTab('LOGIN')}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              {tr(appLanguage, 'Gérer Compte', 'Manage Account')}
+            </button>
+          </div>
         </div>
 
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between gap-3">
